@@ -1,0 +1,111 @@
+
+name: Build SayyidHusseinMenu
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate project folder
+        run: |
+          F=$(find . -name Tweak.xm -not -path './.theos/*' -not -path './.git/*' | head -1)
+          if [ -z "$F" ]; then
+            echo "::error::Tweak.xm not found"
+            find . -maxdepth 3 -not -path './.git/*' | head -50
+            exit 1
+          fi
+
+          D=$(dirname "$F")
+          if [ ! -f "$D/Makefile" ]; then
+            echo "::error::Makefile not found beside Tweak.xm"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$D" >> "$GITHUB_ENV"
+          echo "Project folder: $D"
+          ls -la "$D"
+
+      - name: Install dependencies
+        run: |
+          brew install ldid opus
+          echo "OPUS_PREFIX=$(brew --prefix opus)" >> "$GITHUB_ENV"
+
+      - name: Install Theos
+        run: |
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Install iOS SDK
+        run: |
+          mkdir -p "$HOME/theos/sdks"
+          git clone --depth=1 https://github.com/theos/sdks.git /tmp/theos-sdks
+          find /tmp/theos-sdks -maxdepth 1 -name '*.sdk' -exec mv {} "$HOME/theos/sdks/" \;
+          ls -la "$HOME/theos/sdks"
+
+      - name: Verify project files
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          test -f Makefile
+          test -f Tweak.xm
+          echo "Project files found"
+
+      - name: Build dylib
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -o pipefail
+          export THEOS="$HOME/theos"
+          export CPATH="$OPUS_PREFIX/include"
+          export LIBRARY_PATH="$OPUS_PREFIX/lib"
+          make clean || true
+          make FINALPACKAGE=1 V=1 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Collect output
+        if: always()
+        run: |
+          mkdir -p out
+          [ -f build.log ] && cp build.log out/ || true
+
+          find "$PROJECT_DIR/.theos" -type f -name '*.dylib' \
+            -exec cp {} out/ \; 2>/dev/null || true
+
+          find "$PROJECT_DIR/packages" -type f -name '*.deb' \
+            -exec cp {} out/ \; 2>/dev/null || true
+
+          ls -la out
+
+      - name: Verify dylib
+        run: |
+          D=$(find out -maxdepth 1 -name '*.dylib' -print -quit)
+          if [ -z "$D" ]; then
+            echo "::error::No dylib was built. Check build.log"
+            exit 1
+          fi
+
+          echo "Built dylib: $D"
+          file "$D"
+          otool -L "$D"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SayyidHusseinMenu
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
